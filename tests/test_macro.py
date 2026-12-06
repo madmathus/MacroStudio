@@ -80,3 +80,82 @@ class HoldTests(unittest.TestCase):
         import json
         plan=parse('hold w until stopped')
         self.assertEqual(parse(json.dumps(plan)),plan)
+
+class GeneralKeysTests(unittest.TestCase):
+    def test_punctuation_holds(self):
+        for key in ['/', ',', '+', '.', ';', "'", '"', '[', ']', '\\', '=', '-', '`', '~', '!', '?']:
+            self.assertEqual(parse('hold '+key)['steps'][0], {'key':key,'ms':'hold'})
+    def test_hold_wait_press_sequence(self):
+        plan=parse('hold / for 2 seconds, wait 1 second, press , then hold + for 250 ms and repeat')
+        self.assertTrue(plan['repeat'])
+        self.assertEqual([s['key'] for s in plan['steps']],['/','WAIT',',','+'])
+        self.assertEqual([s['ms'] for s in plan['steps']],[2000,1000,30,250])
+    def test_named_keys_and_intervals(self):
+        from macro_studio import normalize_key
+        for key in ['F1','F12','F24','NUMPAD0','INSERT','DELETE','HOME','END','PAGEUP','LSHIFT','RCTRL','MEDIASTOP']:
+            self.assertEqual(parse(f'hold {key} for 1 ms')['steps'][0]['key'],key)
+        self.assertEqual(parse('hold / for 0.25 seconds')['steps'][0]['ms'],250)
+        self.assertEqual(parse('wait 2 minutes')['steps'][0]['ms'],120000)
+        self.assertEqual(normalize_key('left shift'),'LSHIFT')
+    def test_hold_release_across_wait(self):
+        app=App.__new__(App)
+        app.root=Root(); app.status=Label(); app.start_button=Label()
+        app.plan=parse('hold / then wait 1 second then release /')
+        app.index=0; app.active=None; app.running=True; app.job=None; app.latched=set()
+        sent=[]; app.emit=lambda key,down:sent.append((key,down))
+        app.step()
+        self.assertEqual(sent,[('/',True)])
+        _,fn=app.root.calls.pop(app.job); fn()
+        self.assertEqual(sent,[('/',True)])
+        self.assertEqual(app.root.calls[app.job][0],1000)
+        _,fn=app.root.calls.pop(app.job); fn()
+        self.assertEqual(sent,[('/',True),('/',False)])
+        app.stop()
+        self.assertEqual(sent,[('/',True),('/',False)])
+    def test_stop_releases_latched_keys(self):
+        app=App.__new__(App)
+        app.root=Root(); app.status=Label(); app.start_button=Label()
+        app.plan=parse('hold / then wait 1 second')
+        app.index=0; app.active=None; app.running=True; app.job=None; app.latched=set()
+        sent=[]; app.emit=lambda key,down:sent.append((key,down))
+        app.step(); app.stop()
+        self.assertEqual(sent,[('/',True),('/',False)])
+    def test_timed_hold_released_before_wait(self):
+        app=App.__new__(App)
+        app.root=Root(); app.status=Label(); app.start_button=Label()
+        app.plan=parse('hold + for 100 ms then wait 1 second')
+        app.index=0; app.active=None; app.running=True; app.job=None
+        sent=[]; app.emit=lambda key,down:sent.append((key,down))
+        app.step(); _,fn=app.root.calls.pop(app.job); fn()
+        self.assertEqual(sent,[('+',True),('+',False)])
+        self.assertEqual(app.root.calls[app.job][0],1000)
+    def test_symbol_shift_and_keyup(self):
+        import ctypes
+        from macro_studio import send_key,Input
+        class Win:
+            def __init__(self): self.sent=[]
+            def VkKeyScanW(self,ch): return {ord('+'):0x100|187,ord(','):188,ord('/'):191}[ch]
+            def MapVirtualKeyW(self,vk,mode): return {16:42,187:13,188:51,191:53}[vk]
+            def SendInput(self,n,p,size):
+                k=ctypes.cast(p,ctypes.POINTER(Input)).contents.value.keyboard
+                self.sent.append((k.scan,k.flags)); return 1
+        win=Win(); send_key(win,'+',True); send_key(win,'+',False)
+        self.assertEqual(win.sent,[(42,8),(13,8),(13,10),(42,10)])
+    def test_reserved_hotkeys(self):
+        for key in ['F8','Page Down','PGDN','CTRL+F8']:
+            with self.assertRaises(ValueError): parse('hold '+key)
+
+class RateTests(unittest.TestCase):
+    def test_taps_every_interval(self):
+        for prompt in ['press / every 100 ms', 'press , 10 times a second']:
+            plan=parse(prompt)
+            self.assertTrue(plan['repeat'])
+            self.assertEqual(sum(s['ms'] for s in plan['steps']),100)
+            self.assertEqual(plan['steps'][1]['key'],'WAIT')
+    def test_all_symbols_and_chords(self):
+        from macro_studio import SYMBOLS,normalize_key
+        for key in SYMBOLS: self.assertEqual(parse('hold '+key)['steps'][0]['key'],key)
+        self.assertEqual(normalize_key('CTRL+PLUS'),'CTRL++')
+    def test_bad_intervals(self):
+        for p in ['wait 0 ms','hold / for -1 second','press / every 0.1 ms','press / 0 times a second']:
+            with self.assertRaises(ValueError): parse(p)
