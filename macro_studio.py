@@ -27,70 +27,167 @@ class InputUnion(ctypes.Union):
 class Input(ctypes.Structure):
     _fields_ = [('type', ctypes.c_uint32), ('value', InputUnion)]
 
-def send_key(user32, key, down):
-    scan = user32.MapVirtualKeyW(KEYS[key], 0)
-    flags = 0x0008 | (0 if down else 0x0002)
-    if key in {'UP', 'DOWN', 'LEFT', 'RIGHT'}:
-        flags |= 0x0001
-    event = Input(type=1, value=InputUnion(keyboard=KeyboardInput(0, scan, flags, 0, 0)))
-    return user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(Input)) == 1
-
 KEYS = {chr(i): i for i in range(65, 91)}
 KEYS.update({str(i): 48+i for i in range(10)})
+KEYS.update({f'F{i}': 0x6f+i for i in range(1,25)})
+KEYS.update({f'NUMPAD{i}': 0x60+i for i in range(10)})
 KEYS.update(SPACE=32, ENTER=13, TAB=9, UP=38, DOWN=40, LEFT=37, RIGHT=39,
-            SHIFT=16, CTRL=17, ALT=18, ESC=27, BACKSPACE=8)
+ SHIFT=16, CTRL=17, ALT=18, ESC=27, BACKSPACE=8, CAPSLOCK=20, PAUSE=19,
+ PAGEUP=33, PAGEDOWN=34, END=35, HOME=36, INSERT=45, DELETE=46,
+ PRINTSCREEN=44, NUMLOCK=144, SCROLLLOCK=145, LWIN=91, RWIN=92, MENU=93,
+ LSHIFT=160, RSHIFT=161, LCTRL=162, RCTRL=163, LALT=164, RALT=165,
+ MULTIPLY=106, ADD=107, SUBTRACT=109, DECIMAL=110, DIVIDE=111,
+ VOLUMEMUTE=173, VOLUMEDOWN=174, VOLUMEUP=175, MEDIANEXT=176,
+ MEDIAPREVIOUS=177, MEDIASTOP=178, MEDIAPLAYPAUSE=179)
+SYMBOLS = set('`~!@#$%^&*()-_=+[{]}\\|;:\'",<.>/?')
+ALIASES = {'ESCAPE':'ESC', 'CONTROL':'CTRL', 'RETURN':'ENTER', 'SPACEBAR':'SPACE',
+ 'PGUP':'PAGEUP', 'PGDN':'PAGEDOWN', 'DEL':'DELETE', 'INS':'INSERT',
+ 'LEFTSHIFT':'LSHIFT', 'RIGHTSHIFT':'RSHIFT', 'LEFTCTRL':'LCTRL', 'RIGHTCTRL':'RCTRL',
+ 'LEFTCONTROL':'LCTRL', 'RIGHTCONTROL':'RCTRL', 'LEFTALT':'LALT', 'RIGHTALT':'RALT',
+ 'WINDOWS':'LWIN', 'WIN':'LWIN', 'COMMA':',', 'PERIOD':'.', 'SLASH':'/',
+ 'BACKSLASH':'\\', 'PLUS':'+', 'MINUS':'-', 'EQUALS':'=', 'SEMICOLON':';',
+ 'APOSTROPHE':"'", 'QUOTE':'"', 'BACKTICK':'`', 'LBRACKET':'[', 'RBRACKET':']',
+ 'LEFTARROW':'LEFT','RIGHTARROW':'RIGHT','UPARROW':'UP','DOWNARROW':'DOWN'}
 RESERVED = {'F8', 'PAGEDOWN'}
 
+
+def normalize_key(value):
+    if not isinstance(value, str): raise ValueError('A key must be text.')
+    value = value.strip()
+    if len(value)>1 and value[0] == value[-1] and value[0] in '\'"': value=value[1:-1]
+    value = ALIASES.get(value.upper().replace(' ',''), value.upper())
+    if value in RESERVED: raise ValueError('F8 and Page Down are reserved for stopping the macro.')
+    if value in KEYS or value in SYMBOLS or value in {'WAIT','LCLICK','RCLICK'}: return value
+    if '+' in value and value != '+':
+        parts=value[:-2].split('+')+['+'] if value.endswith('++') else value.split('+')
+        if all(parts):
+            parts=[normalize_key(p) for p in parts]
+            if all(p in KEYS or p in SYMBOLS for p in parts): return '+'.join(parts)
+    raise ValueError(f'Unknown key: {value}. Use a standard key name or a punctuation symbol.')
+
+
+def key_codes(user32, key):
+    if key in KEYS: return [KEYS[key]]
+    if key in SYMBOLS:
+        value=user32.VkKeyScanW(ord(key))
+        if value == -1 or value & 0xffff == 0xffff: raise ValueError(f'{key} is unavailable on this keyboard layout.')
+        modifiers=[vk for bit,vk in [(1,16),(2,17),(4,18)] if (value >> 8) & bit]
+        return modifiers+[value & 255]
+    codes=[]
+    parts=key[:-2].split('+')+['+'] if key.endswith('++') else key.split('+')
+    for part in parts:
+        for vk in key_codes(user32,part):
+            if vk not in codes: codes.append(vk)
+    return codes
+
+
+def send_key(user32, key, down):
+    codes=key_codes(user32,key)
+    for vk in codes if down else reversed(codes):
+        scan=0 if vk == 19 else user32.MapVirtualKeyW(vk,4)  # Includes E0/E1 extended-key prefix.
+        flags=0 if down else 2
+        if scan:
+            flags |= 8
+            if scan >> 8 == 0xe0: flags |= 1
+            event=Input(type=1,value=InputUnion(keyboard=KeyboardInput(0,scan & 255,flags,0,0)))
+        else:
+            event=Input(type=1,value=InputUnion(keyboard=KeyboardInput(vk,0,flags,0,0)))
+        if user32.SendInput(1,ctypes.byref(event),ctypes.sizeof(Input)) != 1:
+            return False
+    return True
+
+
 def validate(data):
-    if not isinstance(data, dict) or set(data) != {'repeat', 'steps'}:
-        raise ValueError('Use an object containing only repeat and steps.')
-    if type(data['repeat']) is not bool:
-        raise ValueError('repeat must be true or false.')
-    steps = data['steps']
-    if not isinstance(steps, list) or not 1 <= len(steps) <= 200:
-        raise ValueError('Provide 1–200 steps.')
-    clean = []
-    for index, s in enumerate(steps):
-        if not isinstance(s, dict) or set(s) != {'key', 'ms'}:
-            raise ValueError('Each step needs only key and ms.')
-        key, ms = s['key'], s['ms']
-        if not isinstance(key, str) or key.upper() not in set(KEYS) | {'WAIT', 'LCLICK', 'RCLICK'}:
-            raise ValueError('Unsupported key. Use letters, digits, arrows, space, modifiers, WAIT, LCLICK or RCLICK.')
+    if not isinstance(data,dict) or set(data) != {'repeat','steps'} or type(data['repeat']) is not bool:
+        raise ValueError('Provide repeat (true/false) and steps.')
+    steps=data['steps']
+    if not isinstance(steps,list) or not 1<=len(steps)<=1000: raise ValueError('Provide 1–1000 steps.')
+    clean=[]
+    for index,s in enumerate(steps):
+        if not isinstance(s,dict) or not {'key','ms'} <= set(s) or set(s)-{'key','ms','action'}:
+            raise ValueError('Each step needs key, ms, and optionally action (hold, press, down, up).')
+        key=normalize_key(s['key']); ms=s['ms']; action=s.get('action','hold')
+        if action not in {'hold','press','down','up'}: raise ValueError('Unknown action.')
         if ms == 'hold':
-            if key.upper() not in KEYS or index != len(steps) - 1 or data['repeat']:
-                raise ValueError('An indefinite hold must be the last step, use a keyboard key, and have repeat=false.')
-            clean.append({'key': key.upper(), 'ms': 'hold'})
-            continue
-        if type(ms) not in (int, float) or not math.isfinite(ms) or not 10 <= ms <= 60000:
-            raise ValueError('Each duration must be between 10 and 60000 ms.')
-        clean.append({'key': key.upper(), 'ms': int(ms)})
-    return {'repeat': data['repeat'], 'steps': clean}
+            if key in {'WAIT','LCLICK','RCLICK'} or index!=len(steps)-1 or data['repeat'] or action != 'hold':
+                raise ValueError('Until-stopped holds must be the last keyboard step with repeat=false.')
+        elif type(ms) not in (int,float) or not math.isfinite(ms) or not 1<=ms<=86400000:
+            raise ValueError('Durations must be 1 ms to 24 hours. Sub-millisecond precision is unavailable.')
+        else: ms=round(ms)
+        row={'key':key,'ms':ms}
+        if 'action' in s: row['action']=action
+        clean.append(row)
+    return {'repeat':data['repeat'],'steps':clean}
+
 
 def parse(text):
-    text = text.strip()
-    if text.startswith('```'):
-        text = re.sub(r'^```(?:json)?\s*|\s*```$', '', text)
+    text=text.strip()
+    if text.startswith('```'): text=re.sub(r'^```(?:json)?\s*|\s*```$','',text)
     if text.startswith('{'):
-        return validate(json.loads(text))
-    # Deliberately narrow grammar: reject unrecognized clauses instead of guessing.
-    text = text.lower().strip().rstrip('.')
-    hold = re.fullmatch(r'(?:macro\s+with\s+)?hold\s+(?:down\s+)?([a-z0-9]+)(?:\s+(?:until\s+(?:stopped|i\s+stop)|forever|continuously))?', text)
-    if hold:
-        return validate({'repeat': False, 'steps': [{'key': hold[1], 'ms': 'hold'}]})
-    repeat = bool(re.search(r'\b(repeat|continue|forever|loop)\b', text))
-    text = re.sub(r'\b(macro|with|hold|press|for|then|and|repeat|continue|forever|loop|continuously)\b', ' ', text)
-    text = re.sub(r'[,;]+', ' ', text)
-    pattern = r'(?:(\d+(?:\.\d+)?)\s*(ms|milliseconds|seconds|second|s)\s+([a-z0-9]+)|([a-z0-9]+)\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds|seconds|second|s))'
-    steps, end = [], 0
-    for m in re.finditer(pattern, text):
-        if text[end:m.start()].strip():
-            raise ValueError('I could not understand part of that prompt. Use “W 100 ms then S 100 ms repeat”, or Copy for ChatGPT.')
-        n, unit, key = (m[1], m[2], m[3]) if m[1] else (m[5], m[6], m[4])
-        steps.append({'key': key.upper(), 'ms': float(n) * (1 if unit in ('ms', 'milliseconds') else 1000)})
-        end = m.end()
-    if text[end:].strip() or not steps:
-        raise ValueError('Try: W 100 ms then S 100 ms repeat. For clicks: LCLICK 100 ms repeat.')
-    return validate({'repeat': repeat, 'steps': steps})
+        try: return validate(json.loads(text))
+        except json.JSONDecodeError:
+            if '\n' in text: raise
+    text=re.sub(r'^(?:make\s+(?:a\s+)?)?macro\s*(?:with\s+)?','',text,flags=re.I)
+    steps=[]; repeat=False
+    duration=re.compile(r'(?:for\s+)?(\d+(?:\.\d+)?)\s*(milliseconds?|msecs?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b',re.I)
+    keypattern=re.compile(r'''(?:"[^"]+"|'[^']+'|(?:left|right)\s+(?:shift|ctrl|control|alt|arrow)|page\s+(?:up|down)|[A-Za-z0-9]+(?:\+[A-Za-z0-9]+)*|[^\s])''',re.I)
+    def take_duration(t):
+        match=duration.match(t)
+        if not match: return None,t
+        unit=match[2].lower()
+        factor=1 if unit in {'ms','msec','msecs','millisecond','milliseconds'} else 3600000 if unit.startswith(('h','hr')) else 60000 if unit.startswith('m') else 1000
+        return float(match[1])*factor,t[match.end():].lstrip()
+    while text.strip():
+        text=re.sub(r'^(?:(?:then|and)\b\s*|[,;]\s*)+','',text.strip(),flags=re.I)
+        if not text: break
+        if re.fullmatch(r'(?:repeat|continue|loop)(?:\s+forever)?[.!]?',text,re.I): repeat=True; break
+        action_match=re.match(r'(hold(?:\s+down)?|press|tap|release|wait|pause|stop)\b\s*',text,re.I)
+        action=action_match[1].lower() if action_match else 'hold'
+        text=text[action_match.end():] if action_match else text
+        if action in {'wait','pause','stop'}:
+            ms,text=take_duration(text)
+            if ms is None:
+                if action=='stop' and not text: break
+                raise ValueError('Specify a wait duration, for example wait 1 second.')
+            steps.append({'key':'WAIT','ms':ms}); continue
+        # Preserve the original "100 ms w" syntax as well as "hold w for 100 ms".
+        before,rest=take_duration(text)
+        if before is not None: text=rest
+        match=keypattern.match(text)
+        if not match: raise ValueError('Specify a key after hold, press, or release.')
+        key=normalize_key(match[0]); text=text[match.end():].lstrip()
+        rate=re.match(r'every\s+', text, re.I)
+        times=re.match(r'(\d+(?:\.\d+)?)\s+times\s+(?:a|per)\s+second\b\s*',text,re.I)
+        if action in {'press','tap'} and (rate or times):
+            if rate:
+                interval,text=take_duration(text[rate.end():])
+                if interval is None: raise ValueError('Give an interval after every, such as every 100 ms.')
+            else:
+                hz=float(times[1])
+                if hz <= 0: raise ValueError('The press frequency must be positive.')
+                interval=1000/hz; text=text[times.end():]
+            if not 1<=interval<=86400000: raise ValueError('Press intervals must be 1 ms to 24 hours.')
+            if text.strip(' ,;.').lower() not in {'','repeat','continue','loop','repeat forever'}:
+                raise ValueError('An every/rate prompt must be a standalone repeating press.')
+            interval=round(interval); pulse=min(30,interval)
+            steps.append({'key':key,'ms':pulse,'action':'press'})
+            if interval>pulse: steps.append({'key':'WAIT','ms':interval-pulse})
+            repeat=True; text=''; break
+        ms,rest=take_duration(text)
+        if ms is not None: text=rest
+        elif before is not None: ms=before
+        mode='press' if action in {'press','tap'} else 'hold'
+        if action=='release': ms=ms or 1; mode='up'
+        elif ms is None and action in {'press','tap'}: ms=30; mode='press'
+        elif ms is None:
+            suffix=re.match(r'(?:until\s+(?:stopped|i\s+stop)|forever|continuously)\b\s*',text,re.I)
+            if suffix: text=text[suffix.end():]
+            if not text.strip(' .,;'): ms='hold'; text=''
+            else: ms=1; mode='down'
+        row={'key':key,'ms':ms}
+        if mode!='hold': row['action']=mode
+        steps.append(row)
+    return validate({'repeat':repeat,'steps':steps})
 
 class App:
     def __init__(self, root):
@@ -99,6 +196,7 @@ class App:
         self.plan = None
         self.running = False
         self.active = None
+        self.latched = set()
         self.job = None
         self.previous = {0x22: False, 0x77: False}
         root.title('Macro Studio')
@@ -253,7 +351,7 @@ class App:
     def render(self):
         self.tree.delete(*self.tree.get_children())
         for i,s in enumerate(self.plan['steps'],1):
-            self.tree.insert('', 'end',values=(f'{i:02}',s['key'],('Until stopped' if s['ms'] == 'hold' else f"{s['ms']} ms")), tags=('even',) if i % 2 == 0 else ())
+            self.tree.insert('', 'end',values=(f'{i:02}',(s.get('action', 'hold').upper() + ' ' + s['key']),('Until stopped' if s['ms'] == 'hold' else f"{s['ms']} ms")), tags=('even',) if i % 2 == 0 else ())
         if any(s['ms'] == 'hold' for s in self.plan['steps']):
             self.summary.config(text='Continuous hold • F8, Page Down, or Stop releases the key')
         else:
@@ -261,7 +359,7 @@ class App:
 
     def copy_ai(self):
         request = self.prompt.get('1.0','end').strip()
-        schema = 'Convert this macro request to JSON only: {"repeat":true,"steps":[{"key":"W","ms":100},{"key":"S","ms":100}]}. Keys are held sequentially for ms; WAIT only waits; LCLICK/RCLICK click once then wait ms. Allowed keys: letters A-Z, digits 0-9, SPACE, ENTER, TAB, UP, DOWN, LEFT, RIGHT, SHIFT, CTRL, ALT, ESC, BACKSPACE, WAIT, LCLICK, RCLICK. Duration 10–60000 ms, max 200 steps. For an indefinite keyboard hold, use ms: "hold" on the last step and repeat: false. No scripts, commands or simultaneous schedules. If ambiguous or unsupported, ask me to clarify instead of returning JSON. Request: '
+        schema = 'Convert this macro request to JSON only: {"repeat":true,"steps":[{"key":"W","ms":100},{"key":"S","ms":100}]}. Keys are held sequentially for ms; WAIT only waits; LCLICK/RCLICK click once then wait ms. Allowed keys: letters A-Z, digits 0-9, SPACE, ENTER, TAB, UP, DOWN, LEFT, RIGHT, SHIFT, CTRL, ALT, ESC, BACKSPACE, WAIT, LCLICK, RCLICK. Duration 1–86400000 ms, max 1000 steps. All standard keyboard keys, punctuation symbols and chords such as CTRL+C are supported; F8 and PAGEDOWN are reserved. Optional action field: hold (timed hold), press (timed press), down (keep held across subsequent steps), up (release a previously held key). WAIT steps pause without releasing explicit down keys. For down/up steps use ms:1. For an indefinite keyboard hold, use ms: "hold" on the last step and repeat: false. No scripts, commands or simultaneous schedules. If ambiguous or unsupported, ask me to clarify instead of returning JSON. Request: '
         self.root.clipboard_clear()
         self.root.clipboard_append(schema+request)
         messagebox.showinfo('Copied', 'Paste into your ChatGPT chat. Copy its JSON reply back into this prompt box, then click Create macro. This uses your normal ChatGPT subscription manually; no API key is needed.')
@@ -285,6 +383,9 @@ class App:
             self.root.after_cancel(self.job)
             self.job = None
         self.release()
+        for key in list(getattr(self, 'latched', set())):
+            self.emit(key, False)
+            self.latched.discard(key)
         self.status.config(text='● STOPPED',foreground='#93c5fd')
         self.start_button.config(text='Start in 3 seconds')
 
@@ -325,6 +426,17 @@ class App:
         s = self.plan['steps'][self.index]
         self.index += 1
         key = s['key']
+        mode = s.get('action', 'hold')
+        if mode in {'down', 'up'} and key != 'WAIT':
+            if not hasattr(self, 'latched'): self.latched = set()
+            if mode == 'down' and key not in self.latched:
+                self.emit(key, True)
+                self.latched.add(key)
+            elif mode == 'up' and key in self.latched:
+                self.emit(key, False)
+                self.latched.discard(key)
+            self.job = self.root.after(s['ms'], self.step)
+            return
         if key != 'WAIT':
             self.active = key
             self.emit(key,True)
