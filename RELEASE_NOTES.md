@@ -1,1 +1,1 @@
-Adds update checks on startup and a Check for updates button. When a newer release is available, accept the update to download it, verify its checksum, and restart in place. Keeps a backup of the previous executable. Macro playback and saved JSON files remain compatible.
+Adds continuous key holds. Type `hold w until stopped`, `hold down w`, or `hold space forever`. The app sends one key-down event and releases on F8, Page Down, Stop, or normal close. No repeating input loop is used for the hold. Existing timed sequences still work.
