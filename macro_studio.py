@@ -50,12 +50,17 @@ def validate(data):
     if not isinstance(steps, list) or not 1 <= len(steps) <= 200:
         raise ValueError('Provide 1–200 steps.')
     clean = []
-    for s in steps:
+    for index, s in enumerate(steps):
         if not isinstance(s, dict) or set(s) != {'key', 'ms'}:
             raise ValueError('Each step needs only key and ms.')
         key, ms = s['key'], s['ms']
         if not isinstance(key, str) or key.upper() not in set(KEYS) | {'WAIT', 'LCLICK', 'RCLICK'}:
             raise ValueError('Unsupported key. Use letters, digits, arrows, space, modifiers, WAIT, LCLICK or RCLICK.')
+        if ms == 'hold':
+            if key.upper() not in KEYS or index != len(steps) - 1 or data['repeat']:
+                raise ValueError('An indefinite hold must be the last step, use a keyboard key, and have repeat=false.')
+            clean.append({'key': key.upper(), 'ms': 'hold'})
+            continue
         if type(ms) not in (int, float) or not math.isfinite(ms) or not 10 <= ms <= 60000:
             raise ValueError('Each duration must be between 10 and 60000 ms.')
         clean.append({'key': key.upper(), 'ms': int(ms)})
@@ -69,6 +74,9 @@ def parse(text):
         return validate(json.loads(text))
     # Deliberately narrow grammar: reject unrecognized clauses instead of guessing.
     text = text.lower().strip().rstrip('.')
+    hold = re.fullmatch(r'(?:macro\s+with\s+)?hold\s+(?:down\s+)?([a-z0-9]+)(?:\s+(?:until\s+(?:stopped|i\s+stop)|forever|continuously))?', text)
+    if hold:
+        return validate({'repeat': False, 'steps': [{'key': hold[1], 'ms': 'hold'}]})
     repeat = bool(re.search(r'\b(repeat|continue|forever|loop)\b', text))
     text = re.sub(r'\b(macro|with|hold|press|for|then|and|repeat|continue|forever|loop|continuously)\b', ' ', text)
     text = re.sub(r'[,;]+', ' ', text)
@@ -245,12 +253,15 @@ class App:
     def render(self):
         self.tree.delete(*self.tree.get_children())
         for i,s in enumerate(self.plan['steps'],1):
-            self.tree.insert('', 'end',values=(f'{i:02}',s['key'],f"{s['ms']} ms"), tags=('even',) if i % 2 == 0 else ())
-        self.summary.config(text=f"{len(self.plan['steps'])} steps • {'Repeats until stopped' if self.plan['repeat'] else 'Runs once'} • {sum(s['ms'] for s in self.plan['steps'])} ms / cycle")
+            self.tree.insert('', 'end',values=(f'{i:02}',s['key'],('Until stopped' if s['ms'] == 'hold' else f"{s['ms']} ms")), tags=('even',) if i % 2 == 0 else ())
+        if any(s['ms'] == 'hold' for s in self.plan['steps']):
+            self.summary.config(text='Continuous hold • F8, Page Down, or Stop releases the key')
+        else:
+            self.summary.config(text=f"{len(self.plan['steps'])} steps • {'Repeats until stopped' if self.plan['repeat'] else 'Runs once'} • {sum(s['ms'] for s in self.plan['steps'])} ms / cycle")
 
     def copy_ai(self):
         request = self.prompt.get('1.0','end').strip()
-        schema = 'Convert this macro request to JSON only: {"repeat":true,"steps":[{"key":"W","ms":100},{"key":"S","ms":100}]}. Keys are held sequentially for ms; WAIT only waits; LCLICK/RCLICK click once then wait ms. Allowed keys: letters A-Z, digits 0-9, SPACE, ENTER, TAB, UP, DOWN, LEFT, RIGHT, SHIFT, CTRL, ALT, ESC, BACKSPACE, WAIT, LCLICK, RCLICK. Duration 10–60000 ms, max 200 steps. No scripts, commands, key-down-only steps or simultaneous schedules. If ambiguous or unsupported, ask me to clarify instead of returning JSON. Request: '
+        schema = 'Convert this macro request to JSON only: {"repeat":true,"steps":[{"key":"W","ms":100},{"key":"S","ms":100}]}. Keys are held sequentially for ms; WAIT only waits; LCLICK/RCLICK click once then wait ms. Allowed keys: letters A-Z, digits 0-9, SPACE, ENTER, TAB, UP, DOWN, LEFT, RIGHT, SHIFT, CTRL, ALT, ESC, BACKSPACE, WAIT, LCLICK, RCLICK. Duration 10–60000 ms, max 200 steps. For an indefinite keyboard hold, use ms: "hold" on the last step and repeat: false. No scripts, commands or simultaneous schedules. If ambiguous or unsupported, ask me to clarify instead of returning JSON. Request: '
         self.root.clipboard_clear()
         self.root.clipboard_append(schema+request)
         messagebox.showinfo('Copied', 'Paste into your ChatGPT chat. Copy its JSON reply back into this prompt box, then click Create macro. This uses your normal ChatGPT subscription manually; no API key is needed.')
@@ -318,6 +329,9 @@ class App:
             self.active = key
             self.emit(key,True)
             if key in ('LCLICK','RCLICK'): self.release()
+        if s['ms'] == 'hold':
+            self.status.config(text=f'● HOLDING {key} — F8 to release', foreground='#34d399')
+            return
         self.job = self.root.after(s['ms'],self.step)
 
     def poll(self):
