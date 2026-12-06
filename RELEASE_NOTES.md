@@ -1,0 +1,1 @@
+Adds update checks on startup and a Check for updates button. When a newer release is available, accept the update to download it, verify its checksum, and restart in place. Keeps a backup of the previous executable. Macro playback and saved JSON files remain compatible.

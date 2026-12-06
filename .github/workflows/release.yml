@@ -1,0 +1,52 @@
+name: Build Windows release
+on:
+  push:
+    branches: [main]
+    paths: [app_info.json, .github/workflows/release.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: macro-studio-release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test updater and app logic
+        run: python -m unittest discover -s tests -v
+      - name: Build standalone Windows app
+        run: python build_exe.py --ci
+      - name: Verify executable and write checksum
+        shell: python
+        run: |
+          import hashlib, json, pathlib, re, subprocess
+          info = json.loads(pathlib.Path('app_info.json').read_text())
+          assert re.fullmatch(r'\d+\.\d+\.\d+', info['version'])
+          exe = pathlib.Path('App/MacroStudio.exe')
+          assert exe.read_bytes()[:2] == b'MZ'
+          # Exercise the actual bundled updater entry point without opening the GUI.
+          subprocess.run([str(exe.resolve()), '--self-test'], check=True, timeout=60)
+          digest = hashlib.sha256(exe.read_bytes()).hexdigest()
+          pathlib.Path('App/SHA256SUMS.txt').write_text(digest + '  MacroStudio.exe\n', encoding='utf-8')
+      - name: Publish complete release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_COMMIT: ${{ github.sha }}
+        run: |
+          $info = Get-Content app_info.json -Raw | ConvertFrom-Json
+          $tag = 'v' + $info.version
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) { throw "Release $tag already exists. Bump app_info.json for a new release." }
+          gh release create $tag --target $env:SOURCE_COMMIT --title "Macro Studio $($info.version)" --notes-file RELEASE_NOTES.md --draft
+          if ($LASTEXITCODE -ne 0) { throw 'Release creation failed.' }
+          gh release upload $tag 'App/MacroStudio.exe' 'App/SHA256SUMS.txt'
+          if ($LASTEXITCODE -ne 0) { throw 'Release upload failed; release remains a draft.' }
+          gh release edit $tag --draft=false --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Release publishing failed.' }

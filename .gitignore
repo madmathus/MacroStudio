@@ -1,0 +1,6 @@
+__pycache__/
+build_environment/
+build/
+App/
+*.spec
+macro_studio.ico
