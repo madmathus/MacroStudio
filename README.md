@@ -55,3 +55,27 @@ Tests cover release selection, malformed metadata, URL restrictions, checksums,
 download failures, replacement/backup behavior, and existing macro playback logic.
 Windows CI additionally checks actual bundled app startup. Actual game input and
 an in-place update on the user's PC still need an end-to-end check.
+
+## Keys and sequence prompts (4.1)
+
+- `hold /` or `hold + until stopped`: hold until Stop, F8, or Page Down.
+- `hold / for 2 seconds, wait 1 second, press , then hold + for 250 ms and repeat`
+- `hold W then wait 1 second then release W`: keep W down across the wait.
+- `press / every 100 ms` or `press , 10 times a second`: repeating taps.
+- `hold F12 for 500 ms then press CTRL+C`
+
+Supports letters, digits, punctuation, arrows, navigation keys, modifiers,
+F1–F24, numpad keys, Windows keys and common media keys. F8 and Page Down are
+reserved. Fn and other hardware-only keys may not be injectable by Windows.
+Symbols use the active keyboard layout and include required modifiers (e.g. Shift
+for + on a US layout). Standard key names and aliases such as COMMA, PLUS,
+SLASH, left shift and right control are accepted. Use RCTRL for right control.
+
+Duration units: ms, seconds, minutes, hours (decimals supported), 1 ms–24 hours.
+Windows timing is approximate, especially at very short intervals.
+A bare press is a 30 ms tap. A timed hold releases before the next wait.
+A durationless hold followed by more steps keeps that key down until release
+or until the macro stops. Every/rate prompts are standalone repeating presses.
+Saved JSON can use action: hold, press, down, up alongside key and ms; older
+JSON files remain compatible. Persistent down/up steps use ms:1, and waits
+use key:WAIT. Shared modifiers in overlapping chords should be avoided.
