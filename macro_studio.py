@@ -114,13 +114,53 @@ def validate(data):
         if ms == 'hold':
             if key in {'WAIT','LCLICK','RCLICK'} or index!=len(steps)-1 or data['repeat'] or action != 'hold':
                 raise ValueError('Until-stopped holds must be the last keyboard step with repeat=false.')
-        elif type(ms) not in (int,float) or not math.isfinite(ms) or not 1<=ms<=86400000:
-            raise ValueError('Durations must be 1 ms to 24 hours. Sub-millisecond precision is unavailable.')
-        else: ms=round(ms)
+        elif type(ms) is not int or ms != 0 or action not in {'down', 'up'}:
+            if type(ms) not in (int, float) or not 1 <= ms <= 86400000:
+                raise ValueError('Durations must be 1 ms to 24 hours. Sub-millisecond precision is unavailable.')
+            ms = round(ms)
         row={'key':key,'ms':ms}
         if 'action' in s: row['action']=action
         clean.append(row)
     return {'repeat':data['repeat'],'steps':clean}
+
+
+def parse_interval_lines(text):
+    """Build a shared timeline for independent repeating taps and clicks."""
+    lines = text.splitlines()
+    if len(lines) < 2:
+        return None
+    pattern = re.compile(
+        r'(?:(click)(?:\s+(.+?))?|(?:press|tap)\s+(.+?))\s+every\s+'
+        r'(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|seconds?)', re.I)
+    matches = [pattern.fullmatch(line.strip()) for line in lines if line.strip()]
+    if not matches or not all(matches):
+        return None
+    rates = {}
+    for match in matches:
+        key = normalize_key(match[2] or match[3] or 'LCLICK')
+        if key == 'WAIT' or key in rates or ('+' in key and key != '+'):
+            raise ValueError('Use one interval per key or mouse button, without key combinations.')
+        value = float(match[4]) * (1000 if match[5].lower().startswith('s') else 1)
+        if not 2 <= value <= 86400000:
+            raise ValueError('Independent intervals must be 2 ms to 24 hours.')
+        rates[key] = round(value)
+    cycle = math.lcm(*rates.values())
+    if cycle > 86400000 or sum(2 * (cycle // rate) for rate in rates.values()) > 1000:
+        raise ValueError('Those intervals make too long a shared cycle. Try rounder intervals.')
+    events = []
+    for key, rate in rates.items():
+        pulse = min(30, rate - 1)
+        if key in {'LCLICK', 'RCLICK'}:
+            pulse = 0  # Mouse clicks stay instantaneous.
+        for start in range(0, cycle, rate):
+            events.extend(((start, key, 'down'), (start + pulse, key, 'up')))
+    events.sort(key=lambda event: event[0])
+    steps = [
+        {'key': key, 'action': action,
+         'ms': (events[index + 1][0] if index + 1 < len(events) else cycle) - start}
+        for index, (start, key, action) in enumerate(events)
+    ]
+    return validate({'repeat': True, 'steps': steps})
 
 
 def parse(text):
@@ -131,6 +171,11 @@ def parse(text):
         except json.JSONDecodeError:
             if '\n' in text: raise
     text=re.sub(r'^(?:make\s+(?:a\s+)?)?macro\s*(?:with\s+)?','',text,flags=re.I)
+    intervals = parse_interval_lines(text)
+    if intervals is not None:
+        return intervals
+    text = re.sub(r'^click\s+(?=every\b)', 'press LCLICK ', text, flags=re.I)
+    text = re.sub(r'^click\s+', 'press ', text, flags=re.I)
     steps=[]; repeat=True
     duration=re.compile(r'(?:for\s+)?(\d+(?:\.\d+)?)\s*(milliseconds?|msecs?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b',re.I)
     keypattern=re.compile(r'''(?:"[^"]+"|'[^']+'|(?:left|right)\s+(?:shift|ctrl|control|alt|arrow)|page\s+(?:up|down)|[A-Za-z0-9]+(?:\+[A-Za-z0-9]+)*|[^\s])''',re.I)
@@ -386,20 +431,24 @@ class App:
             def worker():
                 try:
                     results.put((validate(interpret(prompt)), None))
-                except ValueError as exc:
-                    results.put((None, str(exc)))
+                except Exception as exc:
+                    message = str(exc) if isinstance(exc, ValueError) else 'Local AI returned an unexpected error. Try again.'
+                    results.put((None, message))
 
             threading.Thread(target=worker, daemon=True).start()
-            self.root.after(100, lambda: self.finish_ai(prompt, results))
+            deadline = time.monotonic() + 60
+            self.root.after(100, lambda: self.finish_ai(prompt, results, deadline))
         else:
             self.render()
 
-    def finish_ai(self, prompt, results):
+    def finish_ai(self, prompt, results, deadline):
         try:
             plan, error = results.get_nowait()
         except queue.Empty:
-            self.root.after(100, lambda: self.finish_ai(prompt, results))
-            return
+            if time.monotonic() < deadline:
+                self.root.after(100, lambda: self.finish_ai(prompt, results, deadline))
+                return
+            plan, error = None, "Local AI took longer than 60 seconds. Check Ollama and try again."
         self.ai_pending = None
         if self.plan is not None:
             return
