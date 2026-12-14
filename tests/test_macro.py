@@ -210,8 +210,36 @@ class LocalAIConversionTests(unittest.TestCase):
             {'message': {'content': json.dumps(result)}}).encode()
         with patch('macro_ai.http.client.HTTPConnection', return_value=connection) as connect:
             plan = validate(interpret('tap space, chill for half a second and keep going'))
-        connect.assert_called_once_with('127.0.0.1', 11434, timeout=120)
+        connect.assert_called_once_with('127.0.0.1', 11434, timeout=55)
         self.assertEqual(plan['steps'][0]['key'], 'SPACE')
         self.assertTrue(plan['repeat'])
         self.assertEqual(plan['steps'][1]['ms'], 500)
         connection.close.assert_called_once()
+
+
+class IndependentIntervalTests(unittest.TestCase):
+    def test_screenshot_prompt_preserves_both_intervals(self):
+        plan = parse('click every 100 ms\nclick r every 150 ms')
+        self.assertTrue(plan['repeat'])
+        elapsed = 0
+        down_times = {'LCLICK': [], 'R': []}
+        for step in plan['steps']:
+            if step['action'] == 'down':
+                down_times[step['key']].append(elapsed)
+            elapsed += step['ms']
+        self.assertEqual(elapsed, 300)
+        self.assertEqual(down_times, {'LCLICK': [0, 100, 200], 'R': [0, 150]})
+
+    def test_ai_deadline_clears_pending_request(self):
+        import queue
+        from unittest.mock import Mock, patch
+        app = App.__new__(App)
+        app.plan = None
+        app.ai_pending = queue.Queue()
+        app.prompt = Mock()
+        app.prompt.get.return_value = 'unrecognized input'
+        app.summary = Mock()
+        with patch('macro_studio.messagebox.showerror') as show:
+            app.finish_ai('unrecognized input', app.ai_pending, 0)
+            self.assertIsNone(app.ai_pending)
+            show.assert_called_once()
