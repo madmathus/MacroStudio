@@ -187,3 +187,31 @@ class RepeatDefaultTests(unittest.TestCase):
         for ending in ('run once', 'stop', 'one cycle'):
             self.assertFalse(parse(f'press A then wait 1 second then {ending}')['repeat'])
         self.assertFalse(parse('{"repeat": false, "steps": [{"key": "A", "ms": 30}]}')['repeat'])
+
+
+class LocalAIConversionTests(unittest.TestCase):
+    def test_plain_english_wait(self):
+        self.assertEqual(parse('press A then do nothing for a second')['steps'][-1],
+                         {'key': 'WAIT', 'ms': 1000})
+
+    def test_local_response_becomes_validated_steps(self):
+        import json
+        from unittest.mock import MagicMock, patch
+        from macro_ai import interpret
+        from macro_studio import validate
+
+        result = {'repeat': True, 'question': '', 'steps': [
+            {'key': 'space', 'ms': 30, 'action': 'press'},
+            {'key': 'WAIT', 'ms': 500, 'action': 'hold'},
+        ]}
+        connection = MagicMock()
+        connection.getresponse.return_value.status = 200
+        connection.getresponse.return_value.read.return_value = json.dumps(
+            {'message': {'content': json.dumps(result)}}).encode()
+        with patch('macro_ai.http.client.HTTPConnection', return_value=connection) as connect:
+            plan = validate(interpret('tap space, chill for half a second and keep going'))
+        connect.assert_called_once_with('127.0.0.1', 11434, timeout=120)
+        self.assertEqual(plan['steps'][0]['key'], 'SPACE')
+        self.assertTrue(plan['repeat'])
+        self.assertEqual(plan['steps'][1]['ms'], 500)
+        connection.close.assert_called_once()
