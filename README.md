@@ -83,3 +83,11 @@ or until the macro stops. Every/rate prompts are standalone repeating presses.
 Saved JSON can use action: hold, press, down, up alongside key and ms; older
 JSON files remain compatible. Persistent down/up steps use ms:1, and waits
 use key:WAIT. Shared modifiers in overlapping chords should be avoided.
+
+## Local AI for plain-English prompts
+
+Install [Ollama for Windows](https://ollama.com/download/windows) and open it.
+In PowerShell run `ollama pull qwen2.5:3b` once. Create macro then uses that
+local model whenever the built-in parser cannot understand a description.
+Macro Studio sends the prompt only to Ollama on your PC. The model unloads after
+each request. Review the resulting steps before starting the macro.
