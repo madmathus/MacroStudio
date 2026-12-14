@@ -1,1 +1,1 @@
-New macro prompts repeat until stopped by default. The preview has a Repeat until stopped checkbox, including for saved macros that were set to run once. Add `then run once` for a single cycle. Indefinite holds still hold until stopped.
+Create macro now uses an optional local Ollama model for descriptions the built-in parser cannot understand. Install Ollama for Windows and run `ollama pull qwen2.5:3b` once. AI results are validated and shown in the preview. Phrases like “do nothing for a second” also work without AI.
