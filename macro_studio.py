@@ -128,7 +128,7 @@ def parse(text):
         except json.JSONDecodeError:
             if '\n' in text: raise
     text=re.sub(r'^(?:make\s+(?:a\s+)?)?macro\s*(?:with\s+)?','',text,flags=re.I)
-    steps=[]; repeat=False
+    steps=[]; repeat=True
     duration=re.compile(r'(?:for\s+)?(\d+(?:\.\d+)?)\s*(milliseconds?|msecs?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b',re.I)
     keypattern=re.compile(r'''(?:"[^"]+"|'[^']+'|(?:left|right)\s+(?:shift|ctrl|control|alt|arrow)|page\s+(?:up|down)|[A-Za-z0-9]+(?:\+[A-Za-z0-9]+)*|[^\s])''',re.I)
     def take_duration(t):
@@ -141,13 +141,18 @@ def parse(text):
         text=re.sub(r'^(?:(?:then|and)\b\s*|[,;]\s*)+','',text.strip(),flags=re.I)
         if not text: break
         if re.fullmatch(r'(?:repeat|continue|loop)(?:\s+forever)?[.!]?',text,re.I): repeat=True; break
+        if re.fullmatch(r'(?:once|run once|one cycle(?: only)?)[.!]?', text, re.I):
+            repeat = False
+            break
         action_match=re.match(r'(hold(?:\s+down)?|press|tap|release|wait|pause|stop)\b\s*',text,re.I)
         action=action_match[1].lower() if action_match else 'hold'
         text=text[action_match.end():] if action_match else text
         if action in {'wait','pause','stop'}:
             ms,text=take_duration(text)
             if ms is None:
-                if action=='stop' and not text: break
+                if action == 'stop' and text in {'', '.', '!'}:
+                    repeat = False
+                    break
                 raise ValueError('Specify a wait duration, for example wait 1 second.')
             steps.append({'key':'WAIT','ms':ms}); continue
         # Preserve the original "100 ms w" syntax as well as "hold w for 100 ms".
@@ -182,7 +187,10 @@ def parse(text):
         elif ms is None:
             suffix=re.match(r'(?:until\s+(?:stopped|i\s+stop)|forever|continuously)\b\s*',text,re.I)
             if suffix: text=text[suffix.end():]
-            if not text.strip(' .,;'): ms='hold'; text=''
+            if not text.strip(' .,;'):
+                ms = 'hold'
+                repeat = False
+                text = ''
             else: ms=1; mode='down'
         row={'key':key,'ms':ms}
         if mode!='hold': row['action']=mode
@@ -207,6 +215,9 @@ class App:
         style = ttk.Style(root)
         style.theme_use('clam')
         style.configure('TFrame', background='#0c1018')
+        style.configure('Preview.TCheckbutton', background='#141c29', foreground='#d5dfef')
+        style.map('Preview.TCheckbutton', background=[('active', '#1b2535')],
+                  foreground=[('disabled', '#8292ad')])
         style.configure('TButton', background='#232c3d', foreground='#e7ecf5',
                         borderwidth=0, padding=(16, 10), font=('Segoe UI', 10))
         style.map('TButton', background=[('active', '#303d54'), ('pressed', '#394b68')],
@@ -318,8 +329,16 @@ class App:
         preview = card()
         preview.pack(fill='both', expand=True)
         label(preview, '02  /  REVIEW THE SEQUENCE', 9, '#b3a7ff', True).pack(anchor='w')
-        self.summary = label(preview, 'Create a macro to see its steps here.', 10, '#d5dfef')
-        self.summary.pack(anchor='w', pady=(9, 12))
+        preview_options = tk.Frame(preview, bg='#141c29')
+        preview_options.pack(fill='x', pady=(9, 12))
+        self.repeat_var = tk.BooleanVar(master=root, value=True)
+        self.repeat_control = ttk.Checkbutton(
+            preview_options, text='Repeat until stopped', variable=self.repeat_var,
+            command=self.change_repeat, style='Preview.TCheckbutton')
+        self.repeat_control.state(['disabled'])
+        self.repeat_control.pack(side='right')
+        self.summary = label(preview_options, 'Create a macro to see its steps here.', 10, '#d5dfef')
+        self.summary.pack(side='left')
         table = tk.Frame(preview, bg='#141c29')
         table.pack(fill='both', expand=True)
         self.tree = ttk.Treeview(table, columns=('step', 'key', 'time'), show='headings',
@@ -344,22 +363,32 @@ class App:
             self.render()
         except (ValueError, json.JSONDecodeError) as e:
             self.plan = None
+            self.repeat_control.state(['disabled'])
             self.tree.delete(*self.tree.get_children())
             self.summary.config(text='No macro armed. Fix the prompt and create again.')
             messagebox.showerror('Check your prompt',str(e))
+
+    def change_repeat(self):
+        if self.plan:
+            self.stop()
+            self.plan['repeat'] = self.repeat_var.get()
+            self.render()
 
     def render(self):
         self.tree.delete(*self.tree.get_children())
         for i,s in enumerate(self.plan['steps'],1):
             self.tree.insert('', 'end',values=(f'{i:02}',(s.get('action', 'hold').upper() + ' ' + s['key']),('Until stopped' if s['ms'] == 'hold' else f"{s['ms']} ms")), tags=('even',) if i % 2 == 0 else ())
-        if any(s['ms'] == 'hold' for s in self.plan['steps']):
-            self.summary.config(text='Continuous hold • F8, Page Down, or Stop releases the key')
+        continuous_hold = self.plan['steps'][-1]['ms'] == 'hold'
+        self.repeat_var.set(self.plan['repeat'] or continuous_hold)
+        self.repeat_control.state(['disabled'] if continuous_hold else ['!disabled'])
+        if continuous_hold:
+            self.summary.config(text='Continuous hold • F8 releases the key')
         else:
             self.summary.config(text=f"{len(self.plan['steps'])} steps • {'Repeats until stopped' if self.plan['repeat'] else 'Runs once'} • {sum(s['ms'] for s in self.plan['steps'])} ms / cycle")
 
     def copy_ai(self):
         request = self.prompt.get('1.0','end').strip()
-        schema = 'Convert this macro request to JSON only: {"repeat":true,"steps":[{"key":"W","ms":100},{"key":"S","ms":100}]}. Keys are held sequentially for ms; WAIT only waits; LCLICK/RCLICK click once then wait ms. Allowed keys: letters A-Z, digits 0-9, SPACE, ENTER, TAB, UP, DOWN, LEFT, RIGHT, SHIFT, CTRL, ALT, ESC, BACKSPACE, WAIT, LCLICK, RCLICK. Duration 1–86400000 ms, max 1000 steps. All standard keyboard keys, punctuation symbols and chords such as CTRL+C are supported; F8 and PAGEDOWN are reserved. Optional action field: hold (timed hold), press (timed press), down (keep held across subsequent steps), up (release a previously held key). WAIT steps pause without releasing explicit down keys. For down/up steps use ms:1. For an indefinite keyboard hold, use ms: "hold" on the last step and repeat: false. No scripts, commands or simultaneous schedules. If ambiguous or unsupported, ask me to clarify instead of returning JSON. Request: '
+        schema = 'Convert this macro request to JSON only: {"repeat":true,"steps":[{"key":"W","ms":100},{"key":"S","ms":100}]}. Set repeat to true by default. Set it to false for an explicitly requested one-time run or an indefinite hold. Keys are held sequentially for ms; WAIT only waits; LCLICK/RCLICK click once then wait ms. Allowed keys: letters A-Z, digits 0-9, SPACE, ENTER, TAB, UP, DOWN, LEFT, RIGHT, SHIFT, CTRL, ALT, ESC, BACKSPACE, WAIT, LCLICK, RCLICK. Duration 1–86400000 ms, max 1000 steps. All standard keyboard keys, punctuation symbols and chords such as CTRL+C are supported; F8 and PAGEDOWN are reserved. Optional action field: hold (timed hold), press (timed press), down (keep held across subsequent steps), up (release a previously held key). WAIT steps pause without releasing explicit down keys. For down/up steps use ms:1. For an indefinite keyboard hold, use ms: "hold" on the last step and repeat: false. No scripts, commands or simultaneous schedules. If ambiguous or unsupported, ask me to clarify instead of returning JSON. Request: '
         self.root.clipboard_clear()
         self.root.clipboard_append(schema+request)
         messagebox.showinfo('Copied', 'Paste into your ChatGPT chat. Copy its JSON reply back into this prompt box, then click Create macro. This uses your normal ChatGPT subscription manually; no API key is needed.')
