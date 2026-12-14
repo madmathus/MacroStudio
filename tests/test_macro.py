@@ -159,3 +159,31 @@ class RateTests(unittest.TestCase):
     def test_bad_intervals(self):
         for p in ['wait 0 ms','hold / for -1 second','press / every 0.1 ms','press / 0 times a second']:
             with self.assertRaises(ValueError): parse(p)
+
+class RepeatDefaultTests(unittest.TestCase):
+    def test_sequence_restarts_without_repeat_keyword(self):
+        app = App.__new__(App)
+        app.root = Root()
+        app.status = Label()
+        app.start_button = Label()
+        app.plan = parse('press A then wait 1 second')
+        app.index = 0
+        app.active = None
+        app.running = True
+        app.job = None
+        sent = []
+        app.emit = lambda key, down: sent.append((key, down))
+
+        app.step()
+        for _ in range(3):
+            _, callback = app.root.calls.pop(app.job)
+            callback()
+        self.assertTrue(app.running)
+        self.assertEqual(sent, [('A', True), ('A', False), ('A', True), ('A', False)])
+        app.stop()
+        self.assertFalse(app.root.calls)
+
+    def test_explicit_one_cycle(self):
+        for ending in ('run once', 'stop', 'one cycle'):
+            self.assertFalse(parse(f'press A then wait 1 second then {ending}')['repeat'])
+        self.assertFalse(parse('{"repeat": false, "steps": [{"key": "A", "ms": 30}]}')['repeat'])
