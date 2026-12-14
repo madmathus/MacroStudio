@@ -4,10 +4,13 @@ import json
 import math
 from pathlib import Path
 import re
+import queue
+import threading
 import sys
 import time
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
+from macro_ai import interpret
 from updater import Updater, app_info, helper_main
 
 # Windows INPUT has a pointer-sized extra-info field and a full-sized union.
@@ -107,7 +110,7 @@ def validate(data):
         if not isinstance(s,dict) or not {'key','ms'} <= set(s) or set(s)-{'key','ms','action'}:
             raise ValueError('Each step needs key, ms, and optionally action (hold, press, down, up).')
         key=normalize_key(s['key']); ms=s['ms']; action=s.get('action','hold')
-        if action not in {'hold','press','down','up'}: raise ValueError('Unknown action.')
+        if not isinstance(action, str) or action not in {'hold','press','down','up'}: raise ValueError('Unknown action.')
         if ms == 'hold':
             if key in {'WAIT','LCLICK','RCLICK'} or index!=len(steps)-1 or data['repeat'] or action != 'hold':
                 raise ValueError('Until-stopped holds must be the last keyboard step with repeat=false.')
@@ -144,6 +147,9 @@ def parse(text):
         if re.fullmatch(r'(?:once|run once|one cycle(?: only)?)[.!]?', text, re.I):
             repeat = False
             break
+        text = re.sub(r'^(?:do nothing|stay idle|idle|rest)\b', 'wait', text, flags=re.I)
+        text = re.sub(r'^(wait|pause)\s+(for\s+)?an?\s+(?=milliseconds?\b|seconds?\b|minutes?\b|hours?\b)',
+                      r'\1 \g<2>1 ', text, flags=re.I)
         action_match=re.match(r'(hold(?:\s+down)?|press|tap|release|wait|pause|stop)\b\s*',text,re.I)
         action=action_match[1].lower() if action_match else 'hold'
         text=text[action_match.end():] if action_match else text
@@ -202,6 +208,7 @@ class App:
         self.root = root
         self.user32 = ctypes.windll.user32 if sys.platform == 'win32' else None
         self.plan = None
+        self.ai_pending = None
         self.running = False
         self.active = None
         self.latched = set()
@@ -306,7 +313,7 @@ class App:
         ttk.Button(row, text='Copy for ChatGPT', command=self.copy_ai).pack(side='left', padx=8)
         ttk.Button(row, text='Open', command=self.load).pack(side='right')
         ttk.Button(row, text='Save', command=self.save).pack(side='right', padx=8)
-        label(composer, 'Need more complex wording? Copy for ChatGPT, then paste its JSON reply above.',
+        label(composer, 'Create uses local AI for unfamiliar wording when Ollama is set up.',
               9).pack(anchor='w', pady=(10, 0))
 
         # Pack playback before the expanding preview so controls stay visible when resized.
@@ -358,15 +365,53 @@ class App:
 
     def create(self):
         self.stop()
+        prompt = self.prompt.get('1.0', 'end').strip()
         try:
-            self.plan = parse(self.prompt.get('1.0','end'))
-            self.render()
-        except (ValueError, json.JSONDecodeError) as e:
+            self.plan = parse(prompt)
+        except ValueError as error:
             self.plan = None
             self.repeat_control.state(['disabled'])
             self.tree.delete(*self.tree.get_children())
-            self.summary.config(text='No macro armed. Fix the prompt and create again.')
-            messagebox.showerror('Check your prompt',str(e))
+            if not prompt or prompt.startswith(('{', '```')):
+                self.summary.config(text='No macro armed. Fix the prompt and create again.')
+                messagebox.showerror('Check your prompt', str(error))
+                return
+            if self.ai_pending is not None:
+                self.summary.config(text='Local AI is busy. Try Create again when it finishes.')
+                return
+            self.summary.config(text='Interpreting with local AI…')
+            results = queue.Queue()
+            self.ai_pending = results
+
+            def worker():
+                try:
+                    results.put((validate(interpret(prompt)), None))
+                except ValueError as exc:
+                    results.put((None, str(exc)))
+
+            threading.Thread(target=worker, daemon=True).start()
+            self.root.after(100, lambda: self.finish_ai(prompt, results))
+        else:
+            self.render()
+
+    def finish_ai(self, prompt, results):
+        try:
+            plan, error = results.get_nowait()
+        except queue.Empty:
+            self.root.after(100, lambda: self.finish_ai(prompt, results))
+            return
+        self.ai_pending = None
+        if self.plan is not None:
+            return
+        if self.prompt.get('1.0', 'end').strip() != prompt:
+            self.summary.config(text='Prompt changed. Click Create macro to preview it.')
+            return
+        if error:
+            self.summary.config(text='No macro armed. Check local AI or revise the prompt.')
+            messagebox.showerror('Local AI could not create a macro', error)
+            return
+        self.plan = plan
+        self.render()
 
     def change_repeat(self):
         if self.plan:
