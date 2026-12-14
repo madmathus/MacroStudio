@@ -1,1 +1,1 @@
-Create macro now uses an optional local Ollama model for descriptions the built-in parser cannot understand. Install Ollama for Windows and run `ollama pull qwen2.5:3b` once. AI results are validated and shown in the preview. Phrases like “do nothing for a second” also work without AI.
+Multi-line interval prompts such as "click every 100 ms" and "click R every 150 ms" now build directly without local AI, with separate timing for each action. Local AI now reports errors and times out instead of leaving the preview stuck on interpreting.
