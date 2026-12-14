@@ -65,7 +65,7 @@ def interpret(prompt):
         'keep_alive': 0,
         'options': {'temperature': 0, 'num_predict': 2048},
     }
-    connection = http.client.HTTPConnection('127.0.0.1', 11434, timeout=120)
+    connection = http.client.HTTPConnection('127.0.0.1', 11434, timeout=55)
     try:
         connection.request('POST', '/api/chat', json.dumps(payload),
                            {'Content-Type': 'application/json'})
