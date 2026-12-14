@@ -56,7 +56,11 @@ download failures, replacement/backup behavior, and existing macro playback logi
 Windows CI additionally checks actual bundled app startup. Actual game input and
 an in-place update on the user's PC still need an end-to-end check.
 
-## Keys and sequence prompts (4.1)
+## Keys and sequence prompts
+
+New prompts repeat until stopped by default. Add `then run once` to run one
+cycle. **Repeat until stopped** in the preview also lets you change the behavior
+of a loaded macro. Save the macro to keep that setting.
 
 - `hold /` or `hold + until stopped`: hold until Stop, F8, or Page Down.
 - `hold / for 2 seconds, wait 1 second, press , then hold + for 250 ms and repeat`
